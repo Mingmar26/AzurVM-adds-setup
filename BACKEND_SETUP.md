@@ -142,19 +142,44 @@ az storage container create \
 
 # Production environment
 az storage container create \
-  --name tfstate \
-  --account-name stterraformstateprod
+  --name adds-tf \
+  --account-name testtfazuredeployment
+```
+
+### 4. Assign Storage Permissions to Service Principals
+
+```bash
+# Get your service principal IDs (replace with actual IDs)
+TEST_SP_ID="your-test-service-principal-id"
+PROD_SP_ID="your-production-service-principal-id"
+
+# Assign Storage Blob Data Contributor role for test environment
+az role assignment create \
+  --assignee $TEST_SP_ID \
+  --role "Storage Blob Data Contributor" \
+  --scope "/subscriptions/YOUR_SUBSCRIPTION_ID/resourceGroups/rg-terraform-state-test/providers/Microsoft.Storage/storageAccounts/stterraformstatetest"
+
+# Assign Storage Blob Data Contributor role for production environment
+az role assignment create \
+  --assignee $PROD_SP_ID \
+  --role "Storage Blob Data Contributor" \
+  --scope "/subscriptions/YOUR_SUBSCRIPTION_ID/resourceGroups/YOUR_RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/testtfazuredeployment"
 ```
 
 ## GitHub Secrets Setup
 
 After creating the storage accounts, you need to set up GitHub secrets for authentication:
 
-### 1. Create Service Principal
+### 1. Create Service Principals
 
 ```bash
-# Create service principal for GitHub Actions
-az ad sp create-for-rbac --name "terraform-github-actions" --role contributor \
+# Create service principal for test environment
+az ad sp create-for-rbac --name "terraform-github-actions-test" --role contributor \
+  --scopes /subscriptions/YOUR_SUBSCRIPTION_ID \
+  --sdk-auth
+
+# Create service principal for production environment
+az ad sp create-for-rbac --name "terraform-github-actions-prod" --role contributor \
   --scopes /subscriptions/YOUR_SUBSCRIPTION_ID \
   --sdk-auth
 ```
@@ -163,8 +188,16 @@ az ad sp create-for-rbac --name "terraform-github-actions" --role contributor \
 
 In your GitHub repository, go to Settings > Secrets and variables > Actions, and add:
 
-- **AZURE_CREDENTIALS**: The JSON output from the service principal creation (for test environment)
-- **AZURE_CREDENTIALS_PROD**: The JSON output from the service principal creation (for production environment)
+- **AZURE_CREDENTIALS**: The JSON output from the test service principal creation
+- **AZURE_CREDENTIALS_PROD**: The JSON output from the production service principal creation
+- **WIN_ADMIN_PASSWORD_TEST**: Windows admin password for test VM
+- **WIN_ADMIN_PASSWORD_PROD**: Windows admin password for production VM
+
+### 3. Service Principal Permissions
+
+Ensure your service principals have the following roles:
+- **Contributor** role on the subscription (for resource creation)
+- **Storage Blob Data Contributor** role on the storage accounts (for state management)
 
 ## Verification
 
