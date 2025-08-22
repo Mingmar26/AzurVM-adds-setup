@@ -170,34 +170,99 @@ az role assignment create \
 
 After creating the storage accounts, you need to set up GitHub secrets for authentication:
 
-### 1. Create Service Principals
+### 1. Get Your Subscription ID
+
+First, get your Azure subscription ID:
 
 ```bash
-# Create service principal for test environment
-az ad sp create-for-rbac --name "terraform-github-actions-test" --role contributor \
-  --scopes /subscriptions/YOUR_SUBSCRIPTION_ID \
-  --sdk-auth
-
-# Create service principal for production environment
-az ad sp create-for-rbac --name "terraform-github-actions-prod" --role contributor \
-  --scopes /subscriptions/YOUR_SUBSCRIPTION_ID \
-  --sdk-auth
+az account show --query id -o tsv
 ```
 
-### 2. Add GitHub Secrets
+(Optional) Set it explicitly if you have multiple subscriptions:
+```bash
+az account set --subscription "<SUBSCRIPTION_ID>"
+```
+
+### 2. Create Service Principals
+
+Create service principals for both environments and save the JSON output:
+
+#### Test Environment Service Principal
+```bash
+az ad sp create-for-rbac \
+  --name "terraform-github-actions-test" \
+  --role Contributor \
+  --scopes /subscriptions/<SUBSCRIPTION_ID> \
+  --sdk-auth > sp-test.json
+
+# View the JSON output
+cat sp-test.json
+```
+
+#### Production Environment Service Principal
+```bash
+az ad sp create-for-rbac \
+  --name "terraform-github-actions-prod" \
+  --role Contributor \
+  --scopes /subscriptions/<SUBSCRIPTION_ID> \
+  --sdk-auth > sp-prod.json
+
+# View the JSON output
+cat sp-prod.json
+```
+
+### 3. Grant Storage Permissions
+
+Get the service principal app IDs:
+```bash
+TEST_APPID=$(jq -r '.clientId' sp-test.json)
+PROD_APPID=$(jq -r '.clientId' sp-prod.json)
+```
+
+#### Test Storage Account Permissions
+```bash
+# Get test storage account ID
+TEST_SA_ID=$(az storage account show \
+  --name stterraformstatetest \
+  --resource-group rg-terraform-state-test \
+  --query id -o tsv)
+
+# Assign Storage Blob Data Contributor role
+az role assignment create \
+  --assignee $TEST_APPID \
+  --role "Storage Blob Data Contributor" \
+  --scope $TEST_SA_ID
+```
+
+#### Production Storage Account Permissions
+```bash
+# Get production storage account ID
+PROD_SA_ID=$(az storage account show \
+  --name testtfazuredeployment \
+  --resource-group tg-resource-group \
+  --query id -o tsv)
+
+# Assign Storage Blob Data Contributor role
+az role assignment create \
+  --assignee $PROD_APPID \
+  --role "Storage Blob Data Contributor" \
+  --scope $PROD_SA_ID
+```
+
+### 4. Add GitHub Secrets
 
 In your GitHub repository, go to Settings > Secrets and variables > Actions, and add:
 
-- **AZURE_CREDENTIALS**: The JSON output from the test service principal creation
-- **AZURE_CREDENTIALS_PROD**: The JSON output from the production service principal creation
+- **AZURE_CREDENTIALS**: Copy the entire JSON content from `sp-test.json`
+- **AZURE_CREDENTIALS_PROD**: Copy the entire JSON content from `sp-prod.json`
 - **WIN_ADMIN_PASSWORD_TEST**: Windows admin password for test VM
 - **WIN_ADMIN_PASSWORD_PROD**: Windows admin password for production VM
 
-### 3. Service Principal Permissions
+### 5. Service Principal Permissions Summary
 
-Ensure your service principals have the following roles:
+Your service principals will have:
 - **Contributor** role on the subscription (for resource creation)
-- **Storage Blob Data Contributor** role on the storage accounts (for state management)
+- **Storage Blob Data Contributor** role on the respective storage accounts (for state management)
 
 ## Verification
 
@@ -205,15 +270,19 @@ To verify the backend setup:
 
 ```bash
 # Test environment
+export TF_VAR_admin_password="your-test-admin-password"
 cd environments/test
 terraform init -backend-config=../environments/test/backend.tf
 terraform plan -var-file=../environments/test/terraform.tfvars
 
 # Production environment
+export TF_VAR_admin_password="your-prod-admin-password"
 cd environments/prod
 terraform init -backend-config=../environments/prod/backend.tf
 terraform plan -var-file=../environments/prod/terraform.tfvars
 ```
+
+**Note**: Replace `your-test-admin-password` and `your-prod-admin-password` with your actual Windows admin passwords.
 
 ## Security Considerations
 
