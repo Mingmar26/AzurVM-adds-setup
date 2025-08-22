@@ -1,0 +1,214 @@
+name: 'Terraform Multi-Environment Deployment'
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'test'
+        type: choice
+        options:
+          - test
+          - prod
+      action:
+        description: 'Terraform action to perform'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+
+env:
+  TF_VERSION: '1.5.0'
+  TF_WORKING_DIR: './'
+
+jobs:
+  terraform:
+    name: 'Terraform - ${{ github.event.inputs.environment }}'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment == 'prod' && 'production' || 'test' }}
+    
+    defaults:
+      run:
+        working-directory: ${{ env.TF_WORKING_DIR }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TF_VERSION }}
+
+    - name: Setup Azure CLI (Test Environment)
+      if: github.event.inputs.environment == 'test'
+      uses: azure/login@v2
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+    - name: Setup Azure CLI (Production Environment)
+      if: github.event.inputs.environment == 'prod'
+      uses: azure/login@v2
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+
+    - name: Set Environment Variables
+      run: |
+        echo "TF_BACKEND_CONFIG=./environments/${{ github.event.inputs.environment }}/backend.tf" >> $GITHUB_ENV
+        echo "TF_VARS_FILE=./environments/${{ github.event.inputs.environment }}/terraform.tfvars" >> $GITHUB_ENV
+        if [ "${{ github.event.inputs.environment }}" = "prod" ]; then
+          echo "ADMIN_PASSWORD=${{ secrets.WIN_ADMIN_PASSWORD_PROD }}" >> $GITHUB_ENV
+        else
+          echo "ADMIN_PASSWORD=${{ secrets.WIN_ADMIN_PASSWORD_TEST }}" >> $GITHUB_ENV
+        fi
+
+    - name: Terraform Format Check
+      run: terraform fmt -check -recursive
+      continue-on-error: true
+
+    - name: Terraform Init
+      run: terraform init -backend-config=${{ env.TF_BACKEND_CONFIG }}
+
+    - name: Terraform Validate
+      run: terraform validate
+
+    - name: Terraform Plan
+      id: plan
+      if: github.event.inputs.action == 'plan' || github.event.inputs.action == 'apply'
+      run: |
+        export TF_VAR_admin_password="${ADMIN_PASSWORD}"
+        terraform plan -var-file=${{ env.TF_VARS_FILE }} -no-color -out=tfplan
+        terraform show -no-color tfplan
+      continue-on-error: false
+
+    - name: Save Plan Output
+      if: github.event.inputs.action == 'plan' || github.event.inputs.action == 'apply'
+      run: |
+        terraform show -no-color tfplan > plan_output.txt
+        echo "PLAN_OUTPUT<<EOF" >> $GITHUB_ENV
+        cat plan_output.txt >> $GITHUB_ENV
+        echo "EOF" >> $GITHUB_ENV
+
+    - name: Comment Plan on Commit
+      if: github.event.inputs.action == 'plan'
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        script: |
+          const fs = require('fs');
+          const planOutput = fs.readFileSync('plan_output.txt', 'utf8');
+          
+          const output = `## Terraform Plan Results 📋
+          
+          **Environment:** \`${{ github.event.inputs.environment }}\`
+          **Action:** \`${{ github.event.inputs.action }}\`
+          **Commit:** \`${{ github.sha }}\`
+          
+          <details>
+          <summary>Show Plan</summary>
+          
+          \`\`\`terraform
+          ${planOutput}
+          \`\`\`
+          
+          </details>
+          `;
+          
+          github.rest.repos.createCommitComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            commit_sha: context.sha,
+            body: output
+          });
+
+    - name: Terraform Apply
+      if: github.event.inputs.action == 'apply'
+      run: |
+        export TF_VAR_admin_password="${ADMIN_PASSWORD}"
+        terraform apply -auto-approve tfplan
+
+    - name: Terraform Destroy
+      if: github.event.inputs.action == 'destroy'
+      run: |
+        export TF_VAR_admin_password="${ADMIN_PASSWORD}"
+        terraform destroy -var-file=${{ env.TF_VARS_FILE }} -auto-approve
+
+    - name: Output Results
+      if: github.event.inputs.action == 'apply'
+      run: terraform output
+
+    - name: Save Terraform Outputs
+      if: github.event.inputs.action == 'apply'
+      run: |
+        terraform output -json > terraform_outputs.json
+        echo "## Deployment Results ✅" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Environment:** \`${{ github.event.inputs.environment }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Action:** \`${{ github.event.inputs.action }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "**Commit:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### Connection Information" >> $GITHUB_STEP_SUMMARY
+        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+        terraform output >> $GITHUB_STEP_SUMMARY
+        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+    - name: Comment Apply Results
+      if: github.event.inputs.action == 'apply'
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        script: |
+          const fs = require('fs');
+          let outputContent = '';
+          
+          try {
+            const { execSync } = require('child_process');
+            outputContent = execSync('terraform output', { encoding: 'utf8' });
+          } catch (error) {
+            outputContent = 'No outputs available';
+          }
+          
+          const output = `## Terraform Apply Results ✅
+          
+          **Environment:** \`${{ github.event.inputs.environment }}\`
+          **Action:** \`${{ github.event.inputs.action }}\`
+          **Commit:** \`${{ github.sha }}\`
+          
+          ### Terraform Outputs
+          \`\`\`
+          ${outputContent}
+          \`\`\`
+          `;
+          
+          github.rest.repos.createCommitComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            commit_sha: context.sha,
+            body: output
+          });
+
+    - name: Comment Destroy Results
+      if: github.event.inputs.action == 'destroy'
+      uses: actions/github-script@v7
+      with:
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+        script: |
+          const output = `## Terraform Destroy Results 🗑️
+          
+          **Environment:** \`${{ github.event.inputs.environment }}\`
+          **Action:** \`${{ github.event.inputs.action }}\`
+          **Commit:** \`${{ github.sha }}\`
+          
+          All resources have been successfully destroyed.
+          `;
+          
+          github.rest.repos.createCommitComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            commit_sha: context.sha,
+            body: output
+          });
